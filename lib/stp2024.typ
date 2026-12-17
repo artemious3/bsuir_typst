@@ -6,6 +6,9 @@
 #let code_kind = "code"
 
 
+// Глобальный флаг для включения старого формирования многостраничных таблиц
+#let old-tables-global = state("old-tables", false)
+
 // -----------------------------------------------
 // Шаблон для документа, оформленного по СТП 2024.
 // Стандартное использование:
@@ -27,8 +30,14 @@
 // - italicize_latin  : отображать латинские слова курсивом
 //                      внутри абзацей (default: false),
 //                      см. также функцию `no_italic`
+// - old-tables       : выключает автоматический перенос таблиц,
+//                      возвращает логику формирования longtable
 // -----------------------------------------------
-#let template(first_page_number : false, italicize_latin : false, doc) = {
+#let template(first_page_number : false, italicize_latin : false, old-tables : false, doc) = {
+
+  // Установка глобального флага т.к. longtable() не может
+  // получить `old-tables` из template
+  old-tables-global.update(old-tables)
 
 
   // Оформление текста
@@ -385,32 +394,50 @@
   // сбережет хотя бы немного бумаги.
   show table.cell.where(y:0) : set align(center)
 
-  // п. 2.6.2 : Слово "Таблица" в названии таблиц
+
+
+
+  // Счетчик для шапок таблицы 
+  // (понадобится далее для автоматической простановки "Продолжения таблицы")
+  let table-headers-counter = counter("table-headers")
+
+  // Настройки для таблиц
+  show figure.where(kind: table): set figure.caption(position: top)
   show figure.where(kind:table): set figure(supplement : "Таблица")
-  show figure.where(kind:table): it => context {
+  show figure.caption.where(kind: table): set align(left)
+
+
+  // Формирование названия таблицы
+  let table-caption(b) = context {
+    set text(hyphenate: false)
+
+    let counter = counter(figure.where(kind:table)).display()
+    let counter_width = measure(counter).width
+    let supplement_width = measure(b.supplement + b.separator).width
+
+    // Приложение Л :
+    // Формируем сетку следующего вида
+    //
+    // | Таблица <Номер> -- | <Название              |
+    // |                    | <Продолжение названия> |
+    grid(
+      columns:(supplement_width + counter_width, 1fr),
+      b.supplement + " " + counter + b.separator,
+      b.body
+    )
+  }
+
+
+  // Добавление к таблице названия либо названия и автоматического добавления
+  // надписи "Продолжение таблицы" на многостраничных
+  show figure.where(kind: table): it => if (old-tables) {
+    // Старая логика оставлена для обратной совместимости 
 
     set align(left)
 
     set block(breakable : true)
 
-    show figure.caption: b => context {
-      // п. 2.1.1 : Запрет на переносы в назввании таблицы
-      set text(hyphenate: false)
-      let counter = counter(figure.where(kind:table)).display()
-      let counter_width = measure(counter).width
-      let supplement_width = measure(b.supplement + b.separator).width
-
-      // Приложение Л :
-      // Формируем сетку следующего вида
-      //
-      // | Таблица <Номер> -- | <Название              |
-      // |                    | <Продолжение названия> |
-      grid(
-        columns:(supplement_width + counter_width, 1fr),
-        b.supplement + " " + counter + b.separator,
-        b.body
-      )
-    }
+    show figure.caption: it => table-caption(it)
 
     block(
       above : 2.3em,
@@ -421,7 +448,98 @@
       above : 0.5em,
       below : 2.3em,
         it.body)
+
+
+  } else {
+    // Обновленная логика формирования таблиц 
+    // с автоматическим проставлением надписи "Продолжение таблицы X"
+    
+
+    // Отступ перед фигурой
+    v(1.55em + 0.85em, weak: true)
+
+    set align(left)
+
+    // Обнуление счетчика шапок таблиц
+    table-headers-counter.update(0)
+
+    // Номер таблицы
+    let table-numbering = context counter(figure.where(kind: table)).display()
+
+    // Название таблицы будет писаться как хедер
+    show figure.caption: cap => {}
+
+    // создание новой внешней таблицы со спец. header'ом
+    table(
+      // Убираем границы внешней таблицы
+      fill: none, stroke: 0pt,
+
+      inset: (
+        // bottom контролирует отступ названия от таблицы
+        // поставил, примерно как было раньше для обратной совместимости
+        // но я задумывал 0pt как у меня в шаблоне чтобы оставалось 
+        // минимальное расстояние от подписи до таблицы
+        // 
+        // (https://github.com/Yakush-A/typstp/blob/main/typo-stp/0.3.0/src/elements.typ)
+        bottom: 1.5pt, 
+
+        // убирает отступы по бокам внешней таблицы
+        x: 0pt
+      ),
+
+      // По-факту мы сейчас делаем так, чтобы у внешней таблицы
+      // вместо хедера писалось название фигуры, а если хедер повторяется,
+      // писалось "Продолжение таблицы X".
+      table.header(
+        [
+          // Убираем лишний отступ сверху от названия
+          #v(-1em)
+
+          // при создании этого хедера внешней таблицы увеличиваем счетчик:
+          // 1 = первый хедер => начало таблицы
+          // 2 => продолжение
+          #context table-headers-counter.step()
+
+          // п. 2.1.1 : Запрет на переносы в назввании таблицы
+          #set text(hyphenate: false)
+          #set align(left)
+          #set par(first-line-indent: 0pt)
+          
+          #context {
+            // Если насчитывается более одного хедера т.е.
+            // таблица продолжается на другой странице, ставим
+            // "Продолжение таблицы X"
+            if table-headers-counter.get().first() > 1 {
+              let counter = counter(figure.where(kind:table)).display()
+              align(left)[Продолжение таблицы #counter]
+            } else {
+              table-caption(it.caption)
+            }
+          }
+        ],
+
+        // Лишний отступ после названия
+        v(-1.55em)
+      ),
+
+      {
+        // Запрет на разрыв ячеек настоящей таблицы
+        set table.cell(breakable: false)
+
+        // Остальное содержимое фигуры (реальная таблица)
+        it
+      },
+    )
+
+    // отступ после таблицы
+    v(2.3em, weak: true)
   }
+
+  // делает таблицу разрываемой (для многостраничных таблиц)
+  show figure.where(kind: table): set block(breakable: true)
+
+
+
 
   // п. 2.4.6 : Рекомендуется нумеровать формулы в пределах раздела.
   //            Сброс счётчика формул после начала раздела.
@@ -624,6 +742,9 @@
 }
 
 
+// Старая реализация многостраничных таблиц. 
+// Оставлена для обратной совместимости
+//
 // Функция, позволяющая добавить надпись "Продолжение таблицы X",
 // позаимствованная у кого-то на Github
 #let _table_multi_page(continue-header-label: [], continue-footer-label: [], ..table-args) = context {
@@ -672,6 +793,10 @@
 
 
 // ----------------------------------------------------------
+// Оставлено для обратной совместимости, без флага `old-tables` = true
+// будет возвращать обычную таблицу
+//
+//
 // Таблица, которую можно разместить на нескольких страницах.
 // Заголовок таблица повторяется, на каждой странице кроме первой
 // используется надпись "Продолжение таблицы <Номер>".
@@ -688,14 +813,22 @@
 // ```
 // ----------------------------------------------------------
 #let longtable(..table-args) = context {
-  // нельзя разрывать ячейки, можно только по их границе
-  show table.cell: set block(breakable: false)
-  _table_multi_page(
-    continue-header-label: [
-      Продолжение таблицы #counter(figure.where(kind:table)).display()
-    ],
+  // Логика оставлена для обратной совместимости со старыми документами,
+  // в которых прям требуется какая-то внутренняя логика long-table(),
+  // хотя я не нашел таких моментов визуально
+  if (old-tables-global.get()) {
+    // нельзя разрывать ячейки, можно только по их границе
+    show table.cell: set block(breakable: false)
+    _table_multi_page(
+      continue-header-label: [
+        Продолжение таблицы #counter(figure.where(kind:table)).display()
+      ],
+      table(..table-args)
+    )
+  } else {
+    // Если флаг `old-tables` не установлен - тупо формирование table()
     table(..table-args)
-  )
+  }
 }
 
 
